@@ -1,0 +1,177 @@
+#!/bin/bash
+
+# 
+# Name: ClusterNAP
+# Author: Ildefonso Macarro Pueyo
+# Mail: fusm7id@gmail.com
+# Date: 13/12/2026
+# Version: 0.0
+# Comments: This script take the proposite of manage the changes of a vm's cluster. Where change the interfaces, zones, conections, storages...
+#           After restore the, its recommends reboot the machine and don't include the disks of data (only the config).
+#           I use this in CentOS 7, for reference of examples.
+# 
+
+CONFIG_FILE=/etc/clusternap/config.txt
+SNAPSHOTS_DIR=/var/clusternap/snapshots
+TMP_DIR=/var/clusternap/tmp
+LOCK=/var/clusternap/clusternap.pid
+
+function tryOperate()
+{
+    if [ -f $LOCK ]
+    then
+        echo "The application its in use" 1>&2
+        exit 3
+    else
+        echo $$ > $LOCK
+        sleep 3
+        if ! grep -qs "$$" $LOCK ;
+        then
+            echo "The application its in use" 1>&2
+            exit 3
+        fi
+    fi
+}
+
+if [ $UID -ne 0 ]
+then
+    echo "Need to be root" 1>&2
+    exit 1
+fi
+
+ELEMENTS_FOR_SNAPSHOT=$(grep ELEMENTS_FOR_SNAPSHOT $CONFIG_FILE | cut -d'=' -f2)
+SNAPSHOT_ROOT=$(grep SNAPSHOT_ROOT $CONFIG_FILE | cut -d'=' -f2)
+
+case "$1" in
+    "list")
+        tryOperate
+        ls -lth $SNAPSHOTS_DIR | cut -d'.' -f2
+        rm -f $LOCK
+    ;;
+
+    "take")
+        tryOperate
+        if [ $# -lt 2 ]
+        then
+            new_file=$(ls $SNAPSHOTS_DIR | grep ".zip$" | sort -n | tail -1 | cut -d'.' -f1)
+            new_file=$((new_file + 1))
+            while [ -f "$SNAPSHOTS_DIR/$new_file.zip" ]
+            do
+                new_file=$((new_file + 1))
+            done
+            zip -ry "$SNAPSHOTS_DIR/$new_file.zip" $ELEMENTS_FOR_SNAPSHOT
+        else
+            if [ -f "$SNAPSHOTS_DIR/$2.zip" ]
+            then
+                echo "The file its exist" 1>&2
+                rm -f $LOCK
+                exit 4
+            fi
+            zip -ry "$SNAPSHOTS_DIR/$2.zip" $ELEMENTS_FOR_SNAPSHOT
+        fi
+        echo "Operation complete"
+        rm -f $LOCK
+    ;;
+
+    "restore")
+        tryOperate
+        if [ $# -lt 2 ]
+        then
+            echo "The argument 'restore' need a snapshot id, check -h or --help" 1>&2
+            rm -f $LOCK
+            exit 9
+        fi
+        if [ -f "$SNAPSHOTS_DIR/$2.zip" ]
+        then
+            unzip -o "$SNAPSHOTS_DIR/$2.zip" -d $SNAPSHOT_ROOT
+        else
+            echo "The snapshot $2 dont exist, check 'clusternap list'" 1>&2
+            rm -f $LOCK
+            exit 10
+        fi
+        echo "Operation complete"
+        rm -f $LOCK
+    ;;
+
+    "delete")
+        tryOperate
+        if [ $# -lt 2 ]
+        then
+            echo "The argument 'delete' need a snapshot id, check -h or --help" 1>&2
+            rm -f $LOCK
+            exit 5
+        fi
+        if [ -f "$SNAPSHOTS_DIR/$2.zip" ]
+        then
+            rm "$SNAPSHOTS_DIR/$2.zip"
+        else
+            echo "The snapshot $2 dont exist, check 'clusternap list'" 1>&2
+            rm -f $LOCK
+            exit 6
+        fi
+        echo "Operation complete"
+        rm -f $LOCK
+    ;;
+
+    "last")
+        tryOperate
+        if [ $# -lt 2 ]
+        then
+            echo "The argument 'delete' need a positive integer (or 0), check -h or --help" 1>&2
+            rm -f $LOCK
+            exit 7
+        fi
+        if [[ ! "$2" =~ ^[0-9]+$ ]]
+        then
+            echo "The argument 'delete' need a positive integer (or 0), check -h or --help" 1>&2
+            rm -f $LOCK
+            exit 8
+        fi
+        i=0
+        for id in $(ls -t $SNAPSHOTS_DIR | grep ".zip$");
+        do
+            if [ $i -lt $2 ]
+            then
+                i=$((i+1))
+                continue
+            fi
+            rm -f "$SNAPSHOTS_DIR/$id"
+        done
+        echo "Operation complete"
+        rm -f $LOCK
+    ;;
+
+    "-h" | "--help")
+        echo "#ARGUMENTS:"
+        echo "list -> list of all snapshots"
+        echo "take [NAME] -> take a snapshot, you can set a name, by default its an ID"
+        echo "restore <SNAPSHOT_ID> -> restore a snapshot, the ID can be a name"
+        echo "delete <SNAPSHOT_ID> -> delete a snapshot, the ID can be a name"
+        echo "last <NUMBER> -> limits stored snapshots to the last "NUMBER" created; use 0 to delete all"
+        echo "#FILES:"
+        echo "Congiguration: $CONFIG_FILE"
+        echo "Snapshots: $SNAPSHOTS_DIR"
+        echo "Temporals: $TMP_DIR"
+        echo "Lock: $LOCK"
+    ;;
+
+    "install")
+        mkdir -p "$(dirname "$CONFIG_FILE")" && touch "$CONFIG_FILE"
+        #Examples
+        echo "#Elements in the snapshot" > $CONFIG_FILE
+        echo "ELEMENTS_FOR_SNAPSHOT=/etc/iscsi /etc/target/saveconfig.json /etc/libvirt /etc/sysconfig/network-scripts/ifcfg-* /etc/exports" >> $CONFIG_FILE
+        echo "" >> $CONFIG_FILE
+        echo "#Path where snapshot will be restoring (if ELEMENTS_FOR_SNAPSHOT its an absolute path, this value its / )" >> $CONFIG_FILE
+        echo "SNAPSHOT_ROOT=/" >> $CONFIG_FILE
+        mkdir -p $SNAPSHOTS_DIR
+        mkdir -p $TMP_DIR
+    ;;
+
+    *)
+        echo "The argument dont exist: $1" 1>&2
+        echo "See the help page with -h or --help" 1>&2
+        exit 2
+    ;;
+esac
+
+exit 0
